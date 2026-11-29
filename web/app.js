@@ -80,9 +80,14 @@ function el(name, attrs = {}, parent) {
   return node;
 }
 
-function niceMax(v) {
-  const step = 10 ** Math.floor(Math.log10(v)) / 2 || 1;   // 1,2,... x 10^n halves: 500, 100, ...
-  return Math.ceil(v / step) * step;
+/** Round tick values (steps of 1, 2, 2.5 or 5 x 10^n) covering 0..max with at most 5 ticks. */
+function niceTicks(max) {
+  for (let p = 10 ** Math.floor(Math.log10(max / 5)); ; p *= 10) {
+    for (const m of [1, 2, 2.5, 5]) {
+      const step = m * p;
+      if (Math.ceil(max / step) <= 5) return Array.from({ length: Math.ceil(max / step) + 1 }, (_, i) => i * step);
+    }
+  }
 }
 
 function drawChart(container, data, onHover) {
@@ -95,7 +100,7 @@ function drawChart(container, data, onHover) {
   const pw = W - M.left - M.right, ph = H - M.top - M.bottom;
 
   const all = [...byDecile.values()].flat().filter((v) => v != null);
-  const yMax = niceMax(Math.max(...all) * 1.05);
+  const ticks = niceTicks(Math.max(...all) * 1.05), yMax = ticks.at(-1);
   const o0 = ord(months[0]), o1 = ord(months.at(-1));
   const x = (i) => M.left + (o1 === o0 ? pw / 2 : ((ord(months[i]) - o0) / (o1 - o0)) * pw);
   const y = (v) => M.top + ph - (v / yMax) * ph;
@@ -107,8 +112,7 @@ function drawChart(container, data, onHover) {
 
   // Hairline grid and y ticks (full numbers: values stay under 10,000).
   const grid = el("g", { class: "grid" }, svg);
-  for (let i = 0; i <= 4; i++) {
-    const v = (yMax / 4) * i;
+  for (const v of ticks) {
     el("line", { x1: M.left, x2: W - M.right, y1: y(v), y2: y(v) }, grid);
     el("text", { x: M.left - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = fmt(v);
   }
@@ -213,7 +217,7 @@ function drawBars(container, month, rows, tip) {
   const W = Math.max(container.clientWidth, 320);
   const M = { top: 24, right: 12, bottom: 56, left: 52 };
   const H = 380, pw = W - M.left - M.right, ph = H - M.top - M.bottom;
-  const yMax = niceMax(Math.max(...rows.map((r) => r.rate)) * 1.1);
+  const ticks = niceTicks(Math.max(...rows.map((r) => r.rate)) * 1.1), yMax = ticks.at(-1);
   const y = (v) => M.top + ph - (v / yMax) * ph;
   const slot = pw / 10, bw = Math.min(24, slot * 0.6);        // bars capped at 24px; the rest is air
 
@@ -221,8 +225,7 @@ function drawBars(container, month, rows, tip) {
     "aria-label": `Column chart of prescription items per 1,000 patients for deprivation deciles 1 to 10 in ${monthLabel(month)}. A table view is available.` });
   container.appendChild(svg);
   const grid = el("g", { class: "grid" }, svg);
-  for (let i = 0; i <= 4; i++) {
-    const v = (yMax / 4) * i;
+  for (const v of ticks) {
     el("line", { x1: M.left, x2: W - M.right, y1: y(v), y2: y(v) }, grid);
     el("text", { x: M.left - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = fmt(v);
   }

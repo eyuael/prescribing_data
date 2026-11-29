@@ -76,6 +76,14 @@ class Config:
         return f"{self.catalog}.{self.schema}.dim_bnf"
 
     @property
+    def bronze_area_names(self) -> str:
+        return f"{self.catalog}.{self.schema}.bronze_area_names"
+
+    @property
+    def dim_area(self) -> str:
+        return f"{self.catalog}.{self.schema}.dim_area"
+
+    @property
     def gold_practice_month(self) -> str:
         return f"{self.catalog}.{self.schema}.gold_practice_month"
 

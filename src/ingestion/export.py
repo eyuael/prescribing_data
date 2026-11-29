@@ -7,6 +7,8 @@ incremental logic, and it stays correct when a month is republished.
 
 Files (in the volume at <vol>/export/, and in the R2 bucket if configured):
     practice_month.parquet   one row per practice per month, only the columns the charts use
+    areas.json               dim_area: LAD -> upper-tier council -> region, with names
+    boundaries_<level>.geojson   England shapes for lad / utla / region
     manifest.json            written LAST, so it never points at data that isn't there yet
 
 Names stay out of the fact file (join on codes, names live in dimensions).
@@ -21,6 +23,7 @@ Without them the files are still written to the volume and upload is skipped
 """
 import json
 import os
+import shutil
 from datetime import datetime, timezone
 
 from pyspark.sql import DataFrame, SparkSession
@@ -38,9 +41,37 @@ def practice_month_export(gold: DataFrame) -> DataFrame:
     return gold.select(*EXPORT_COLUMNS).orderBy("year_month", "practice_code")
 
 
-def build_manifest(months: list[str], rows: int, generated_at: str) -> dict:
+def build_manifest(months: list[str], rows: int, generated_at: str, extra_files: dict | None = None) -> dict:
     return {"generated_at": generated_at, "rows": rows, "months": months,
-            "files": {"practice_month": "practice_month.parquet"}}
+            "files": {"practice_month": "practice_month.parquet", **(extra_files or {})}}
+
+
+def area_records(dim_area: DataFrame) -> list[dict]:
+    """dim_area as a compact list for the browser: names live here, not in the fact file."""
+    cols = ["lad_code", "lad_name", "utla_code", "utla_name", "region_code", "region_name"]
+    return [r.asDict() for r in dim_area.select(*cols).orderBy("lad_code").collect()]
+
+
+def stage_area_files(spark: SparkSession, cfg: Config, out: str) -> list[tuple[str, str, str]]:
+    """Write areas.json and copy the boundary GeoJSON next to the Parquet.
+    Returns [(local_path, object_key, content_type)]; empty if the areas stage hasn't run."""
+    files = []
+    if not spark.catalog.tableExists(cfg.dim_area):
+        print("export: dim_area not built yet, skipping areas and boundaries")
+        return files
+    areas_path = f"{out}/areas.json"
+    with open(areas_path, "w") as f:
+        json.dump(area_records(spark.table(cfg.dim_area)), f, separators=(",", ":"))
+    files.append((areas_path, "areas.json", "application/json"))
+    from .areas import AREA_SERVICES, boundary_path
+    for level in AREA_SERVICES:
+        src = boundary_path(cfg, level)
+        if not os.path.exists(src):
+            raise RuntimeError(f"{src} missing; run the areas stage")
+        dst = f"{out}/boundaries_{level}.geojson"
+        shutil.copyfile(src, dst)
+        files.append((dst, f"boundaries_{level}.geojson", "application/geo+json"))
+    return files
 
 
 def _setting(spark: SparkSession, key: str) -> str | None:
@@ -82,9 +113,11 @@ def export(spark: SparkSession, cfg: Config) -> None:
     pdf.to_parquet(parquet_path, index=False)
 
     months = sorted(pd_month.strftime("%Y-%m") for pd_month in pdf["year_month"].unique())
+    area_files = stage_area_files(spark, cfg, out)
     manifest_path = f"{out}/manifest.json"
     with open(manifest_path, "w") as f:
-        json.dump(build_manifest(months, len(pdf), datetime.now(timezone.utc).isoformat(timespec="seconds")),
+        json.dump(build_manifest(months, len(pdf), datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                 {os.path.splitext(key)[0]: key for _, key, _ in area_files}),
                   f, indent=2)
     print(f"export: {len(pdf):,} rows, {len(months)} months ({months[0]}..{months[-1]}) -> {out}")
 
@@ -95,7 +128,7 @@ def export(spark: SparkSession, cfg: Config) -> None:
               f"Files are in {out}")
         return
     upload_to_r2(
-        [(parquet_path, "practice_month.parquet", "application/octet-stream"),
+        [(parquet_path, "practice_month.parquet", "application/octet-stream"), *area_files,
          (manifest_path, "manifest.json", "application/json")],   # manifest last
         creds["r2_account_id"], creds["r2_access_key_id"],
         creds["r2_secret_access_key"], creds["r2_bucket"])

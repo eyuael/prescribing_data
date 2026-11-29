@@ -138,6 +138,18 @@ resources:
                          --stages, geography]
           max_retries: 1
 
+        # LAD -> upper-tier council -> region, with names and ONS boundary shapes. Needs silver_onspd.
+        - task_key: areas
+          depends_on: [{task_key: geography}]
+          environment_key: default
+          spark_python_task:
+            python_file: jobs/run_monthly.py
+            parameters: [--catalog, "${var.catalog}", --schema, "${var.schema}",
+                         --start-month, "{{job.parameters.start_month}}",
+                         --end-month, "{{job.parameters.end_month}}",
+                         --stages, areas]
+          max_retries: 1
+
         # BNF hierarchy + retired-code lineage -> dim_bnf. Not month-specific.
         - task_key: bnf
           environment_key: default
@@ -164,7 +176,7 @@ resources:
         # Publishes gold as Parquet for the web app. Skips upload (still writes
         # to the volume) if the R2 secrets in scope `epd` aren't set.
         - task_key: export
-          depends_on: [{task_key: gold}]
+          depends_on: [{task_key: gold}, {task_key: areas}]
           environment_key: default
           spark_python_task:
             python_file: jobs/run_monthly.py

@@ -9,6 +9,7 @@ import argparse
 
 from pyspark.sql import SparkSession
 
+from .areas import areas
 from .bnf import bnf
 from .bronze import bronze
 from .config import Config
@@ -30,6 +31,7 @@ STAGES = {
     "ods": ods,
     "bnf": bnf,
     "geography": geography,
+    "areas": areas,
     "gold": gold,
     "export": export,
 }

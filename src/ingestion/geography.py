@@ -168,6 +168,8 @@ def to_silver_onspd(df: DataFrame) -> DataFrame:
         raise RuntimeError(f"ONSPD is missing lsoa21cd/pcds (have {cols[:10]}...); check release layout")
     lad = pick_column(cols, r"lad\d{2}cd")
     icb = pick_column(cols, r"icb\d{2}cd")
+    cty = pick_column(cols, r"cty\d{2}cd")
+    rgn = pick_column(cols, r"rgn\d{2}cd")
 
     def text(c):
         if c is None:
@@ -184,6 +186,8 @@ def to_silver_onspd(df: DataFrame) -> DataFrame:
                 F.upper(text(lsoa)).alias("lsoa21_code"),
                 F.upper(text(lad)).alias("lad_code"),
                 F.upper(text(icb)).alias("icb_code"),
+                F.upper(text(cty)).alias("county_code"),     # E99999999 = no county (unitary etc.)
+                F.upper(text(rgn)).alias("region_code"),
                 ym("dointr").alias("date_introduced"),
                 ym("doterm").alias("date_terminated"),
                 F.col("onspd_release"))
