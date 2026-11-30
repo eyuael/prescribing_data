@@ -173,10 +173,22 @@ resources:
                          --end-month, "{{job.parameters.end_month}}",
                          --stages, gold]
 
+        # LAD x month x BNF group, for the map. Needs gold (LAD + list size per practice) and dim_bnf.
+        - task_key: gold_area
+          depends_on: [{task_key: gold}, {task_key: bnf}]
+          environment_key: default
+          spark_python_task:
+            python_file: jobs/run_monthly.py
+            parameters: [--catalog, "${var.catalog}", --schema, "${var.schema}",
+                         --start-month, "{{job.parameters.start_month}}",
+                         --end-month, "{{job.parameters.end_month}}",
+                         --stages, gold_area]
+          max_retries: 1
+
         # Publishes gold as Parquet for the web app. Skips upload (still writes
         # to the volume) if the R2 secrets in scope `epd` aren't set.
         - task_key: export
-          depends_on: [{task_key: gold}, {task_key: areas}]
+          depends_on: [{task_key: gold}, {task_key: areas}, {task_key: gold_area}]
           environment_key: default
           spark_python_task:
             python_file: jobs/run_monthly.py

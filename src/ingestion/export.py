@@ -8,6 +8,7 @@ incremental logic, and it stays correct when a month is republished.
 Files (in the volume at <vol>/export/, and in the R2 bucket if configured):
     practice_month.parquet   one row per practice per month, only the columns the charts use
     areas.json               dim_area: LAD -> upper-tier council -> region, with names
+    lad_month.parquet, bnf_groups.json, lad_bnf/<level>_<year>.parquet   the map data (see export_map.py)
     boundaries_<level>.geojson   England shapes for lad / utla / region
     manifest.json            written LAST, so it never points at data that isn't there yet
 
@@ -29,6 +30,7 @@ from datetime import datetime, timezone
 from pyspark.sql import DataFrame, SparkSession
 
 from .config import Config
+from .export_map import stage_map_files
 
 EXPORT_COLUMNS = ["year_month", "practice_code", "imd_decile", "list_size", "items", "actual_cost"]
 SECRET_SCOPE = "epd"
@@ -41,9 +43,11 @@ def practice_month_export(gold: DataFrame) -> DataFrame:
     return gold.select(*EXPORT_COLUMNS).orderBy("year_month", "practice_code")
 
 
-def build_manifest(months: list[str], rows: int, generated_at: str, extra_files: dict | None = None) -> dict:
+def build_manifest(months: list[str], rows: int, generated_at: str, extra_files: dict | None = None,
+                   extra: dict | None = None) -> dict:
+    """`extra_files` joins the flat `files` map; `extra` adds top-level keys (e.g. the lad_bnf year index)."""
     return {"generated_at": generated_at, "rows": rows, "months": months,
-            "files": {"practice_month": "practice_month.parquet", **(extra_files or {})}}
+            "files": {"practice_month": "practice_month.parquet", **(extra_files or {})}, **(extra or {})}
 
 
 def area_records(dim_area: DataFrame) -> list[dict]:
@@ -85,13 +89,27 @@ def _setting(spark: SparkSession, key: str) -> str | None:
         return None
 
 
-def upload_to_r2(files: list[tuple[str, str, str]], account_id: str, key_id: str,
-                 secret: str, bucket: str) -> None:
-    """files = [(local_path, object_key, content_type)], uploaded in the order given."""
+def r2_client(account_id: str, key_id: str, secret: str):
     import boto3
 
-    s3 = boto3.client("s3", endpoint_url=f"https://{account_id}.r2.cloudflarestorage.com",
-                      aws_access_key_id=key_id, aws_secret_access_key=secret, region_name="auto")
+    return boto3.client("s3", endpoint_url=f"https://{account_id}.r2.cloudflarestorage.com",
+                        aws_access_key_id=key_id, aws_secret_access_key=secret, region_name="auto")
+
+
+def r2_exists(s3, bucket: str, key: str) -> bool:
+    from botocore.exceptions import ClientError
+
+    try:
+        s3.head_object(Bucket=bucket, Key=key)
+        return True
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            return False
+        raise
+
+
+def upload_to_r2(files: list[tuple[str, str, str]], s3, bucket: str) -> None:
+    """files = [(local_path, object_key, content_type)], uploaded in the order given."""
     for path, key, content_type in files:
         s3.upload_file(path, bucket, key,
                        ExtraArgs={"ContentType": content_type, "CacheControl": CACHE_CONTROL})
@@ -112,23 +130,35 @@ def export(spark: SparkSession, cfg: Config) -> None:
     parquet_path = f"{out}/practice_month.parquet"
     pdf.to_parquet(parquet_path, index=False)
 
+    creds = {k: _setting(spark, k) for k in SECRET_KEYS}
+    s3 = bucket = None
+    if all(creds.values()):
+        s3 = r2_client(creds["r2_account_id"], creds["r2_access_key_id"], creds["r2_secret_access_key"])
+        bucket = creds["r2_bucket"]
+
     months = sorted(pd_month.strftime("%Y-%m") for pd_month in pdf["year_month"].unique())
     area_files = stage_area_files(spark, cfg, out)
+    # Map files: rewrite the years this run touched, and any year the bucket is missing.
+    touched = {int(m[:4]) for m in cfg.months()}
+    exists = (lambda key: r2_exists(s3, bucket, key)) if s3 else (lambda key: True)
+    map_files, map_extras = stage_map_files(spark, cfg, out, touched, exists)
+
     manifest_path = f"{out}/manifest.json"
+    area_keys = {os.path.splitext(key)[0]: key for _, key, _ in area_files}
     with open(manifest_path, "w") as f:
         json.dump(build_manifest(months, len(pdf), datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                                 {os.path.splitext(key)[0]: key for _, key, _ in area_files}),
+                                 {**area_keys, **map_extras.get("files", {})},
+                                 {"lad_bnf": map_extras["lad_bnf"]} if "lad_bnf" in map_extras else None),
                   f, indent=2)
-    print(f"export: {len(pdf):,} rows, {len(months)} months ({months[0]}..{months[-1]}) -> {out}")
+    print(f"export: {len(pdf):,} practice rows, {len(months)} months ({months[0]}..{months[-1]}), "
+          f"{len(map_files)} map files -> {out}")
 
-    creds = {k: _setting(spark, k) for k in SECRET_KEYS}
-    if not all(creds.values()):
+    if s3 is None:
         missing = [k for k, v in creds.items() if not v]
         print(f"export: R2 not configured (missing {', '.join(missing)}); upload skipped. "
               f"Files are in {out}")
         return
     upload_to_r2(
-        [(parquet_path, "practice_month.parquet", "application/octet-stream"), *area_files,
+        [(parquet_path, "practice_month.parquet", "application/octet-stream"), *area_files, *map_files,
          (manifest_path, "manifest.json", "application/json")],   # manifest last
-        creds["r2_account_id"], creds["r2_access_key_id"],
-        creds["r2_secret_access_key"], creds["r2_bucket"])
+        s3, bucket)

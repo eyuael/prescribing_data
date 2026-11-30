@@ -14,6 +14,7 @@ from .bnf import bnf
 from .bronze import bronze
 from .config import Config
 from .gold import gold
+from .gold_area import gold_area
 from .export import export
 from .geography import geography
 from .list_size import list_size
@@ -33,6 +34,7 @@ STAGES = {
     "geography": geography,
     "areas": areas,
     "gold": gold,
+    "gold_area": gold_area,
     "export": export,
 }
 

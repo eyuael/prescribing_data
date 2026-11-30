@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prescribing by local authority, England</title>
+<style>
+  /* Roles, not raw hex. The five map classes (--c1 low .. --c5 high) are one blue ramp, validated with the
+     dataviz ordinal check in both modes: light uses steps 250-650 (lighter = fewer, darker = more); dark uses
+     steps 600-200 and flips (lighter = more). --s1 is categorical slot 1 for the selected-area line. */
+  :root {
+    color-scheme: light;
+    --page: #f9f9f7; --surface: #fcfcfb;
+    --ink: #0b0b0b; --ink-2: #52514e; --muted: #898781;
+    --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
+    --s1: #2a78d6; --nodata: #ecebe6;
+    --c1: #86b6ef; --c2: #5598e7; --c3: #2a78d6; --c4: #1c5cab; --c5: #104281;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --page: #0d0d0d; --surface: #1a1a19;
+      --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
+      --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+      --s1: #3987e5; --nodata: #2c2c2a;
+      --c1: #184f95; --c2: #256abf; --c3: #3987e5; --c4: #6da7ec; --c5: #9ec5f4;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface: #1a1a19;
+    --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+    --s1: #3987e5; --nodata: #2c2c2a;
+    --c1: #184f95; --c2: #256abf; --c3: #3987e5; --c4: #6da7ec; --c5: #9ec5f4;
+  }
+
+  [hidden] { display: none !important; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 28px 20px 48px; }
+  a { color: var(--ink); }
+  h1 { font-size: 20px; font-weight: 600; margin: 4px 0; }
+  .nav { color: var(--ink-2); font-size: 13px; }
+  .sub { color: var(--ink-2); margin: 0 0 16px; max-width: 80ch; }
+
+  /* One filter row above everything it scopes. */
+  .filters { display: flex; gap: 12px 16px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px; }
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .field > label, .field > .label { color: var(--ink-2); font-size: 12px; }
+  select, input[type="text"], button {
+    font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; min-height: 34px; }
+  button { cursor: pointer; background: transparent; }
+  button:hover { background: var(--border); }
+  button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+  button:focus-visible, select:focus-visible, input:focus-visible, svg:focus-visible, tr:focus-visible {
+    outline: 2px solid var(--s1); outline-offset: 2px; }
+  .seg { display: inline-flex; gap: 6px; }
+  .grow { flex: 1 1 300px; position: relative; max-width: 520px; }
+  #group-input { width: 100%; }
+  .levels { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
+  .levels button { padding: 2px 10px; min-height: 26px; font-size: 12px; }
+  .levels label { font-size: 12px; color: var(--ink-2); margin-left: 6px; display: inline-flex; gap: 4px; align-items: center; }
+  .results { position: absolute; z-index: 5; left: 0; right: 0; top: 100%; margin-top: 4px; max-height: 340px; overflow: auto;
+             background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+             box-shadow: 0 8px 24px rgba(0,0,0,.14); list-style: none; padding: 4px; }
+  .results li { padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+  .results li[aria-selected="true"], .results li:hover { background: var(--border); }
+  .results .n { font-weight: 600; }
+  .results .m { display: block; color: var(--ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .results .empty { color: var(--ink-2); cursor: default; }
+
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+  @media (max-width: 920px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+          position: relative; transition: opacity .15s; }
+  .card.loading { opacity: .55; }
+  .card h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
+  .card .cap { color: var(--ink-2); font-size: 12px; margin: 0 0 8px; }
+
+  #mapwrap { position: relative; }
+  #mapsvg { width: 100%; height: auto; max-height: 78vh; display: block; }
+  .lad { stroke: var(--axis); stroke-width: .5; stroke-linejoin: round; cursor: pointer; fill: var(--nodata);
+         vector-effect: non-scaling-stroke; }
+  .lad.c1 { fill: var(--c1); } .lad.c2 { fill: var(--c2); } .lad.c3 { fill: var(--c3); }
+  .lad.c4 { fill: var(--c4); } .lad.c5 { fill: var(--c5); }
+  .lad:hover { stroke: var(--ink); stroke-width: 1.5; }
+  .lad.sel { stroke: var(--ink); stroke-width: 2.25; }
+  .legend { display: flex; gap: 14px 18px; flex-wrap: wrap; align-items: center; margin: 10px 0 0; color: var(--ink-2); font-size: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .sw { width: 22px; height: 12px; border-radius: 3px; border: 1px solid var(--border); display: inline-block; }
+
+  .tooltip { position: absolute; pointer-events: none; z-index: 4; background: var(--surface); color: var(--ink);
+             border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px;
+             box-shadow: 0 4px 16px rgba(0,0,0,.14); min-width: 200px; max-width: 260px; }
+  .tooltip .name { font-weight: 600; }
+  .tooltip .sub2 { color: var(--ink-2); margin-bottom: 4px; }
+  .tooltip .v { font-weight: 600; font-size: 16px; }
+  .tooltip .row { display: flex; justify-content: space-between; gap: 12px; color: var(--ink-2); }
+  .tooltip .row b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  /* Panel */
+  .hero { font-size: 48px; font-weight: 600; line-height: 1.05; margin: 6px 0 0; letter-spacing: -.5px; }
+  .unit { color: var(--ink-2); margin: 2px 0 6px; }
+  .compare { color: var(--ink-2); margin: 0 0 10px; }
+  .panel h3 { font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
+  .panel .legend { margin: 0 0 4px; }
+  .line { display: inline-block; width: 18px; height: 0; border-top: 2px solid; border-radius: 1px; }
+  #trend svg { width: 100%; display: block; overflow: visible; }
+  #trend text { font: 11px system-ui, sans-serif; fill: var(--muted); font-variant-numeric: tabular-nums; }
+  #trend .grid line { stroke: var(--grid); }
+  #trend .axis { stroke: var(--axis); }
+  #trendwrap { position: relative; }
+  .rows { display: grid; gap: 6px; }
+  .rowb { display: grid; grid-template-columns: minmax(0, 1fr) 64px; gap: 8px; align-items: center; }
+  .rowb .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+  .rowb .val { text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 600; }
+  .track { grid-column: 1 / -1; height: 8px; }
+  .bar { height: 8px; background: var(--s1); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .note { color: var(--ink-2); font-size: 12px; }
+  .panel .field { margin-top: 12px; }
+
+  .tablewrap { margin-top: 16px; overflow: auto; max-height: 560px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { padding: 5px 8px; text-align: right; border-bottom: 1px solid var(--grid); white-space: nowrap;
+           font-variant-numeric: tabular-nums; }
+  th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); font-weight: 600; }
+  th:nth-child(2), td:nth-child(2), th:nth-child(3), td:nth-child(3) { text-align: left; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover, tbody tr.sel { background: var(--border); }
+
+  #status { color: var(--ink-2); padding: 20px 0; }
+  #status.error { color: var(--ink); }
+  footer { color: var(--ink-2); font-size: 12px; margin-top: 18px; max-width: 110ch; }
+  footer p { margin: 4px 0; }
+  .sr { position: absolute; left: -9999px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="nav"><a href="./">Deprivation chart</a> · Map</div>
+  <h1>Prescribing by local authority</h1>
+  <p class="sub">NHS prescription items dispensed in the community in England, by the local authority district of the
+    GP practice, per 1,000 registered patients. Choose a medicine or a group of medicines, a month, and click an
+    area for detail.</p>
+
+  <div class="filters" role="group" aria-label="Filters">
+    <div class="field grow">
+      <label for="group-input">Medicine or medicine group</label>
+      <input type="text" id="group-input" role="combobox" aria-expanded="false" aria-controls="group-list"
+             aria-autocomplete="list" autocomplete="off" placeholder="Search, e.g. antipsychotic or sertraline">
+      <ul class="results" id="group-list" role="listbox" hidden></ul>
+      <div class="levels" id="levels" role="group" aria-label="Level of detail">
+        <button type="button" data-level="all" aria-pressed="true">All</button>
+        <button type="button" data-level="chapter" aria-pressed="false">Chapters</button>
+        <button type="button" data-level="section" aria-pressed="false">Sections</button>
+        <button type="button" data-level="paragraph" aria-pressed="false">Groups</button>
+        <button type="button" data-level="chemical_substance" aria-pressed="false">Medicines</button>
+        <label><input type="checkbox" id="retired"> Include retired</label>
+      </div>
+    </div>
+    <div class="field"><label for="month">Month</label><select id="month"></select></div>
+    <div class="field"><span class="label">Measure</span>
+      <div class="seg" role="group" aria-label="Measure">
+        <button type="button" data-metric="items" aria-pressed="true">Items</button>
+        <button type="button" data-metric="cost" aria-pressed="false">Cost</button>
+      </div></div>
+    <div class="field"><label for="zoom">Zoom to</label><select id="zoom"></select></div>
+    <div class="field"><span class="label">&nbsp;</span><button type="button" id="toggle-table" aria-pressed="false" aria-controls="tablewrap">Table view</button></div>
+  </div>
+
+  <div class="layout">
+    <section class="card" id="mapcard" aria-live="polite">
+      <h2 id="map-title">Loading…</h2>
+      <p class="cap" id="map-cap"></p>
+      <div id="status">Loading data…</div>
+      <div id="mapwrap" hidden>
+        <svg id="mapsvg" role="img" aria-label="Map of England by local authority district" tabindex="0"></svg>
+        <div class="tooltip" id="tip" hidden></div>
+      </div>
+      <div class="legend" id="legend" hidden></div>
+    </section>
+
+    <aside class="card panel" id="panel" hidden>
+      <h2 id="p-title">England</h2>
+      <p class="cap" id="p-sub"></p>
+      <div class="hero" id="p-hero">–</div>
+      <div class="unit" id="p-unit"></div>
+      <div class="compare" id="p-compare"></div>
+      <button type="button" id="clear" hidden>Clear selection</button>
+      <h3 id="trend-h">Over time</h3>
+      <div class="legend" id="trend-legend"></div>
+      <div id="trendwrap"><div id="trend"></div><div class="tooltip" id="ttip" hidden></div></div>
+      <h3 id="break-h"></h3>
+      <div id="breakdown" class="rows"></div>
+      <div class="field"><label for="area-select">Jump to an area</label><select id="area-select"></select></div>
+    </aside>
+  </div>
+
+  <div class="card tablewrap" id="tablewrap" hidden></div>
+
+  <footer>
+    <p id="meta"></p>
+    <p><b>How to read this.</b> Each area shows items (or cost) for the chosen group divided by the registered
+      patients of GP practices in that area, per 1,000 patients. Areas are coloured in five equal-count classes
+      pooled over all months shown, so colours mean the same thing in every month. Areas with fewer than 20 items
+      in the group that month are left grey, because small counts are noisy.</p>
+    <p><b>Limits.</b> The data covers prescriptions issued in English primary care and dispensed in the community
+      (not hospital supply, and not dentists). Only practices with a registered list are counted, about 98.7% of
+      items; appliance services and similar cost centres are left out. An area is the district of the practice's
+      postcode, not where patients live. Rates are not adjusted for age or sex, so older areas show more of most
+      medicines. Medicine groups follow the current BNF classification, with retired codes mapped to their
+      successors where the name matches exactly.</p>
+    <p>Sources: NHS Business Services Authority (English Prescribing Dataset, BNF Code Information), NHS England
+      (Patients Registered at a GP Practice, Organisation Data Service), Office for National Statistics (Postcode
+      Directory, boundaries; contains OS data © Crown copyright).</p>
+  </footer>
+</main>
+<script type="module" src="./map.js"></script>
+</body>
+</html>

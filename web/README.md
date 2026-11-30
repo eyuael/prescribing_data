@@ -20,10 +20,17 @@ python3 -m http.server 8000 --directory web      # then open http://localhost:80
 ## Publish to Cloudflare
 
 1. **R2 bucket**: create one, then make it readable: a custom domain, or the `r2.dev` subdomain for testing.
-2. **CORS** on the bucket, so the page may fetch from it (GET only; the app sends no Range header):
+2. **CORS** on the bucket, so the page may fetch from it. The map reads large Parquet files with HTTP
+   range requests, and DuckDB-WASM opens a file with a `HEAD` request, so `HEAD` must be allowed and the
+   range headers exposed (without these the browser blocks the read: "NetworkError ... XMLHttpRequest"):
+   ```
+   wrangler r2 bucket cors set <bucket> --file cors.json
+   ```
    ```json
-   [{"AllowedOrigins": ["https://<project>.pages.dev", "http://localhost:8000"],
-     "AllowedMethods": ["GET"], "AllowedHeaders": ["*"], "MaxAgeSeconds": 3600}]
+   {"rules": [{"allowed": {"origins": ["https://<project>.pages.dev", "https://*.<project>.pages.dev", "http://localhost:8000"],
+                           "methods": ["GET", "HEAD"], "headers": ["*"]},
+               "exposeHeaders": ["Content-Length", "Content-Range", "Accept-Ranges", "ETag"],
+               "maxAgeSeconds": 3600}]}
    ```
 3. **API token**: R2 token with Object Read & Write, scoped to that bucket.
 4. **Databricks secrets** (the `export` stage reads scope `epd`):
@@ -40,3 +47,43 @@ python3 -m http.server 8000 --directory web      # then open http://localhost:80
    the `DATA_BASE` default at the top of `app.js`.
 
 Files are cached for five minutes (`Cache-Control: max-age=300`), so a new export shows up quickly.
+
+## Map data layout (published by the `export` stage)
+
+| File | Contents |
+|---|---|
+| `lad_bnf/<level>_<year>.parquet` | LAD x month x BNF group; levels `chapter`, `section`, `paragraph`, `chemical_substance`; sorted by `(bnf_code, year_month, lad_code)` in 100,000-row groups |
+| `lad_month.parquet` | the denominator per LAD-month: `practices`, `list_size`, `items`, `actual_cost` |
+| `bnf_groups.json` | names and parent codes for every group |
+| `areas.json`, `boundaries_{lad,utla,region}.geojson` | LAD -> upper-tier council -> region, and England shapes |
+| `manifest.json` | every file, plus `lad_bnf[level][year]` -> key; written last |
+
+Query one group with a `WHERE bnf_code = ...` filter: Parquet statistics then let DuckDB-WASM fetch only
+the matching row groups (measured: one chemical over a year = 132 KB of a 20 MB file, 6 range requests).
+Avoid unfiltered scans of the chemical level (the same file unfiltered: 13 MB, 150 requests, 11 s).
+Compute rates in the page as `sum(items) / sum(list_size) * 1000`, never as an average of rates.
+
+## Pages
+
+| Page | What it shows |
+|---|---|
+| `index.html` + `app.js` | items per 1,000 patients by deprivation decile over time (`practice_month.parquet`) |
+| `map.html` + `map.js` | choropleth by local authority district: pick any BNF chapter, section, group or medicine, a month and a measure (items or cost); click an area for its trend against England and what the group is made of |
+
+`shared.js` holds the DuckDB-WASM loader and helpers both pages use.
+
+### Map page: how it works
+- **Loaded once:** `areas.json`, `boundaries_lad.geojson`, `bnf_groups.json`, `lad_month.parquet` (about 1.3 MB).
+- **On choosing a group:** one filtered query, `WHERE bnf_code = ...`, over that level's year files returns the group's
+  items and cost for every LAD and month (a few hundred KB of range reads). Changing month, measure, area or zoom
+  afterwards needs no further download.
+- **Clicking an area:** one more filtered query on the child level (e.g. a group's chemical substances) for that LAD and month.
+- **Colours:** five equal-count classes pooled over all months, so a colour means the same in every month. The ramp is
+  one blue, validated with the dataviz ordinal check in light and dark (dark flips: lighter = more).
+- **Volume floor:** areas with fewer than 20 items in the group that month are grey, not coloured (rates from tiny
+  counts are noise).
+- **Shareable URL:** `map.html?g=<level>:<code>&m=YYYY-MM&metric=items|cost&a=<LAD code>`, e.g.
+  `?g=paragraph:040201&m=2026-09&a=E07000062` (antipsychotic drugs, Hastings).
+- **Table view** is the accessible twin of the map: every area, ranked, with items and registered patients.
+- **Preview before publishing:** `wrangler pages deploy <dir> --project-name <project> --branch staging` gives
+  `https://staging.<project>.pages.dev`. The bucket's CORS rule must also allow `https://*.<project>.pages.dev`.
