@@ -4,9 +4,10 @@ Tables
     gold_lad_month        lad_code, year_month, practices, list_size, items, actual_cost
                           the denominator: registered patients in each LAD-month
     gold_lad_month_bnf    lad_code, year_month, bnf_level, bnf_code, items, actual_cost
-                          long format: one row per LAD-month-group, for four levels
-                          (chapter, section, paragraph, chemical_substance)
+                          long format: one row per LAD-month-group, for five levels
+                          (chapter, section, paragraph, chemical_substance, product)
     dim_bnf_group         bnf_level, bnf_code, bnf_name + parent codes, for pickers and labels
+                          (product rows carry the chemical_substance_code parent as well)
 
 Rate = items in a group / list_size in the LAD x 1,000, computed by the reader
 (sum then divide, never an average of rates).
@@ -29,9 +30,13 @@ from .gold import _replace_months
 
 # (level name, column in dim_bnf holding that level's code)
 LEVELS = [("chapter", "chapter_code"), ("section", "section_code"),
-          ("paragraph", "paragraph_code"), ("chemical_substance", "chemical_substance_code")]
+          ("paragraph", "paragraph_code"), ("chemical_substance", "chemical_substance_code"),
+          ("product", "product_code")]
+# A product is one brand (or the generic) of a chemical substance: sertraline -> Lustral, Contulen, generic.
+PARENT_COLS = ["chapter_code", "section_code", "paragraph_code", "chemical_substance_code"]
 PARENTS = {"chapter": [], "section": ["chapter_code"], "paragraph": ["chapter_code", "section_code"],
-           "chemical_substance": ["chapter_code", "section_code", "paragraph_code"]}
+           "chemical_substance": ["chapter_code", "section_code", "paragraph_code"],
+           "product": ["chapter_code", "section_code", "paragraph_code", "chemical_substance_code"]}
 MIN_MAPPED = 0.95   # below this share of items mapped to a BNF group, something is wrong (e.g. null bnf_code)
 
 
@@ -51,10 +56,11 @@ def lad_month(practice_month: DataFrame) -> DataFrame:
 
 
 def lad_month_bnf(silver: DataFrame, practice_month: DataFrame, dim_bnf: DataFrame) -> DataFrame:
-    """Aggregate EPD rows to LAD x month x BNF group at all four levels.
+    """Aggregate EPD rows to LAD x month x BNF group at all five levels.
 
     Aggregates once at the finest grain, then rolls up, so the large EPD table is read
-    and shuffled a single time.
+    and shuffled a single time. The finest grain is the product: every presentation belongs to exactly one
+    product, and product -> chemical -> paragraph -> section -> chapter is a strict hierarchy.
     """
     pm = population(practice_month).select("year_month", "practice_code", "lad_code")
     d = dim_bnf.select(F.col("presentation_code").alias("_code"), *[c for _, c in LEVELS])
@@ -81,7 +87,7 @@ def bnf_groups(dim_bnf: DataFrame) -> DataFrame:
     out = None
     for level, col in LEVELS:
         parents = [F.col(c) if c in PARENTS[level] else F.lit(None).cast("string").alias(c)
-                   for c in ("chapter_code", "section_code", "paragraph_code")]
+                   for c in PARENT_COLS]
         part = (dim_bnf.where(F.col(col).isNotNull())
                        .select(F.lit(level).alias("bnf_level"), F.col(col).alias("bnf_code"),
                                F.col(f"{level}_name").alias("bnf_name"), *parents,
@@ -94,8 +100,7 @@ def bnf_groups(dim_bnf: DataFrame) -> DataFrame:
     # retired groups stay so old months still have labels.
     return (out.withColumn("_rn", F.row_number().over(w)).where("_rn = 1")
                .drop("_rn", "last_seen_snapshot")
-               .select("bnf_level", "bnf_code", "bnf_name", "chapter_code", "section_code", "paragraph_code",
-                       "is_current"))
+               .select("bnf_level", "bnf_code", "bnf_name", *PARENT_COLS, "is_current"))
 
 
 def mapped_share(lad_month_df: DataFrame, bnf_df: DataFrame) -> list:

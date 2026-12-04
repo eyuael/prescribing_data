@@ -82,6 +82,9 @@ Compute rates in the page as `sum(items) / sum(list_size) * 1000`, never as an a
   one blue, validated with the dataviz ordinal check in light and dark (dark flips: lighter = more).
 - **Volume floor:** areas with fewer than 20 items in the group that month are grey, not coloured (rates from tiny
   counts are noise).
+- **All medicines and drill-down:** the default view is *All medicines* (total per area, from `lad_month.parquet`; no
+  extra download). The panel's "what makes it up" rows are clickable: All medicines -> chapter -> section -> group ->
+  medicine, with breadcrumbs to step back up. `g=all:ALL` is the root.
 - **Shareable URL:** `map.html?g=<level>:<code>&m=YYYY-MM&metric=items|cost&a=<LAD code>`, e.g.
   `?g=paragraph:040201&m=2026-09&a=E07000062` (antipsychotic drugs, Hastings).
 - **Table view** is the accessible twin of the map: every area, ranked, with items and registered patients.

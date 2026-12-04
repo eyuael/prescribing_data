@@ -1,10 +1,11 @@
 """Export for the map page: LAD x month x BNF group, as Parquet the browser can query in place.
 
 Layout (object keys in R2, and under <vol>/export/ in the volume):
-    lad_bnf/<level>_<year>.parquet   one file per BNF level and year; levels are
-                                     chapter, section, paragraph, chemical_substance
+    lad_bnf/<level>_<year>.parquet   one file per BNF level and year; levels are chapter, section,
+                                     paragraph, chemical_substance and product
     lad_month.parquet                denominators (list size, items) per LAD-month, all months
-    bnf_groups.json                  names and parent codes for every group (pickers, labels)
+    bnf_groups.json                  names and parent codes for every group above product (pickers, labels)
+    bnf_products.json                the products that appear in the data: {c, n, p = chemical code, cur}
     manifest.json                    lists every file, written last (see export.py)
 
 Why one file per level-year, sorted by group code, read with range requests:
@@ -23,6 +24,7 @@ correct by construction.
 """
 import json
 import os
+import shutil
 
 from pyspark.sql import DataFrame, SparkSession, functions as F
 
@@ -30,7 +32,13 @@ from .config import Config
 from .gold_area import LEVELS
 
 ROW_GROUP_ROWS = 100_000
+# The product level is about 0.86M rows a month (10M+ a year): too many to pull into the driver with pandas,
+# so Spark writes that file itself. Row groups are sized in bytes there (Spark has no row-count setting).
+BIG_LEVELS = {"product"}
+ROW_GROUP_BYTES = 262144
 LEVEL_NAMES = [level for level, _ in LEVELS]
+# Products are published separately (bnf_products.json) and loaded by the page in the background: there are
+# about 15,000 dispensed products against 3,900 other groups, and most visitors never open them.
 
 
 def lad_bnf_key(level: str, year: int) -> str:
@@ -58,11 +66,39 @@ def write_parquet(pdf, path: str) -> None:
                    use_dictionary=True, write_statistics=True)
 
 
+def write_parquet_spark(df: DataFrame, path: str) -> None:
+    """Write an already-sorted DataFrame as ONE Parquet file without collecting it on the driver.
+
+    coalesce(1) after a global sort keeps the order (partitions are concatenated in order), and the task
+    streams rows to disk. Spark writes a directory holding a single part file; move that file into place.
+    """
+    tmp = f"{path}.spark"
+    shutil.rmtree(tmp, ignore_errors=True)
+    (df.coalesce(1).write.mode("overwrite").option("compression", "zstd")
+       .option("parquet.block.size", ROW_GROUP_BYTES).parquet(tmp))
+    parts = [f for f in os.listdir(tmp) if f.endswith(".parquet")]
+    if len(parts) != 1:
+        raise RuntimeError(f"expected one Parquet part file in {tmp}, found {parts}")
+    shutil.move(f"{tmp}/{parts[0]}", path)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def bnf_group_records(dim_bnf_group: DataFrame) -> list[dict]:
-    """Every group with its name and parents, ordered for display (level, then code)."""
+    """Every group below product level with its name and parents, ordered for display (level, then code)."""
     order = {name: i for i, name in enumerate(LEVEL_NAMES)}
-    rows = [r.asDict() for r in dim_bnf_group.collect()]
+    rows = [r.asDict() for r in dim_bnf_group.where(~F.col("bnf_level").isin(*BIG_LEVELS)).collect()]
     return sorted(rows, key=lambda r: (order.get(r["bnf_level"], 99), r["bnf_code"]))
+
+
+def bnf_product_records(dim_bnf_group: DataFrame, gold_lad_month_bnf: DataFrame) -> list[dict]:
+    """Products that actually appear in the published data, as compact records: c = code, n = name,
+    p = parent chemical substance code, cur = still current. Everything above the chemical is looked up
+    from the chemical's own record in bnf_groups.json."""
+    used = gold_lad_month_bnf.where("bnf_level = 'product'").select(F.col("bnf_code").alias("c")).distinct()
+    prods = (dim_bnf_group.where("bnf_level = 'product'")
+             .select(F.col("bnf_code").alias("c"), F.col("bnf_name").alias("n"),
+                     F.col("chemical_substance_code").alias("p"), F.col("is_current").alias("cur")))
+    return [r.asDict() for r in prods.join(used, "c").orderBy("p", "c").collect()]
 
 
 def years_in_table(spark: SparkSession, cfg: Config) -> list[int]:
@@ -112,16 +148,28 @@ def stage_map_files(spark: SparkSession, cfg: Config, out: str, touched_years: s
         json.dump(bnf_group_records(spark.table(cfg.dim_bnf_group)), f, separators=(",", ":"))
     files.append((path, "bnf_groups.json", "application/json"))
 
+    path = f"{out}/bnf_products.json"
+    with open(path, "w") as f:
+        json.dump(bnf_product_records(spark.table(cfg.dim_bnf_group), spark.table(cfg.gold_lad_month_bnf)),
+                  f, separators=(",", ":"))
+    files.append((path, "bnf_products.json", "application/json"))
+    print(f"export: bnf_products.json {os.path.getsize(path):,} bytes")
+
     all_years = years_in_table(spark, cfg)
     for level, year in sorted(plan_publish(all_years, touched_years, exists)):
-        pdf = lad_bnf_frame(spark.table(cfg.gold_lad_month_bnf), level, year).toPandas()
-        pdf["items"] = pdf["items"].astype("int64")
+        frame = lad_bnf_frame(spark.table(cfg.gold_lad_month_bnf), level, year)
         key = lad_bnf_key(level, year)
         path = f"{out}/{key}"
-        write_parquet(pdf, path)
+        if level in BIG_LEVELS:
+            write_parquet_spark(frame, path)
+        else:
+            pdf = frame.toPandas()
+            pdf["items"] = pdf["items"].astype("int64")
+            write_parquet(pdf, path)
         files.append((path, key, "application/octet-stream"))
-        print(f"export: {key}: {len(pdf):,} rows, {os.path.getsize(path):,} bytes")
+        print(f"export: {key}: {os.path.getsize(path):,} bytes")
 
-    extras = {"files": {"lad_month": "lad_month.parquet", "bnf_groups": "bnf_groups.json"},
+    extras = {"files": {"lad_month": "lad_month.parquet", "bnf_groups": "bnf_groups.json",
+                        "bnf_products": "bnf_products.json"},
               "lad_bnf": lad_bnf_manifest(all_years)}
     return files, extras

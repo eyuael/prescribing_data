@@ -114,7 +114,17 @@
   #trend .axis { stroke: var(--axis); }
   #trendwrap { position: relative; }
   .rows { display: grid; gap: 6px; }
-  .rowb { display: grid; grid-template-columns: minmax(0, 1fr) 64px; gap: 8px; align-items: center; }
+  .rowb { display: grid; grid-template-columns: minmax(0, 1fr) 64px; gap: 2px 8px; align-items: center;
+          padding: 3px 6px; margin: 0 -6px; border-radius: 6px; }
+  .rowb.click { cursor: pointer; }
+  .rowb.click:hover, .rowb.click:focus-visible { background: var(--border); }
+  .rowb.click .lbl::after { content: " ›"; color: var(--muted); }
+  .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: 12px; margin: 0 0 6px; color: var(--ink-2); }
+  .crumb { border: 0; background: transparent; padding: 2px 4px; min-height: 0; border-radius: 4px; color: var(--ink-2);
+           text-decoration: underline; text-underline-offset: 2px; font-size: 12px; }
+  .crumb:hover { background: var(--border); color: var(--ink); }
+  .crumbs .here { color: var(--ink); font-weight: 600; padding: 2px 4px; }
+  .crumbs .sep { color: var(--muted); }
   .rowb .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
   .rowb .val { text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 600; }
   .track { grid-column: 1 / -1; height: 8px; }
@@ -153,7 +163,8 @@
              aria-autocomplete="list" autocomplete="off" placeholder="Search, e.g. antipsychotic or sertraline">
       <ul class="results" id="group-list" role="listbox" hidden></ul>
       <div class="levels" id="levels" role="group" aria-label="Level of detail">
-        <button type="button" data-level="all" aria-pressed="true">All</button>
+        <button type="button" id="pick-all">All medicines</button>
+        <button type="button" data-level="all" aria-pressed="true">Any level</button>
         <button type="button" data-level="chapter" aria-pressed="false">Chapters</button>
         <button type="button" data-level="section" aria-pressed="false">Sections</button>
         <button type="button" data-level="paragraph" aria-pressed="false">Groups</button>
@@ -173,6 +184,7 @@
 
   <div class="layout">
     <section class="card" id="mapcard" aria-live="polite">
+      <nav id="crumbs" class="crumbs" aria-label="Where you are in the medicine hierarchy"></nav>
       <h2 id="map-title">Loading…</h2>
       <p class="cap" id="map-cap"></p>
       <div id="status">Loading data…</div>

@@ -10,11 +10,14 @@ import { duckdb, DATA_BASE, fmt, monthLabel, monthLong, ord, el, niceTicks, open
   from "./shared.js";
 
 const LEVELS = ["chapter", "section", "paragraph", "chemical_substance"];
-const LEVEL_LABEL = { chapter: "Chapter", section: "Section", paragraph: "Group", chemical_substance: "Medicine" };
-const CHILD = { chapter: "section", section: "paragraph", paragraph: "chemical_substance" };
+const LEVEL_LABEL = { all: "All", chapter: "Chapter", section: "Section", paragraph: "Group", chemical_substance: "Medicine" };
+const CHILD = { all: "chapter", chapter: "section", section: "paragraph", paragraph: "chemical_substance" };
+// "All medicines" is not a BNF group: it is the total for every district-month, taken from lad_month.parquet.
+const ALL_GROUP = { bnf_level: "all", bnf_code: "ALL", bnf_name: "All medicines", is_current: true,
+                    chapter_code: null, section_code: null, paragraph_code: null };
 const PARENT_FIELD = { section: "chapter_code", paragraph: "section_code", chemical_substance: "paragraph_code" };
 const MIN_ITEMS = 20;              // below this a rate is too noisy to colour
-const DEFAULT_GROUP = "paragraph:040201";   // antipsychotic drugs
+const DEFAULT_GROUP = "all:ALL";
 const NS = 5;                      // map classes
 
 const $ = (id) => document.getElementById(id);
@@ -66,12 +69,15 @@ async function loadAll() {
   if (!res.ok) throw new Error(`${f.lad_month}: HTTP ${res.status}`);
   await ctx.db.registerFileBuffer("lad_month.parquet", new Uint8Array(await res.arrayBuffer()));
   const rows = (await ctx.conn.query(`
-    SELECT strftime(year_month, '%Y-%m') AS m, lad_code, CAST(list_size AS DOUBLE) AS list_size
+    SELECT strftime(year_month, '%Y-%m') AS m, lad_code, CAST(list_size AS DOUBLE) AS list_size,
+           CAST(items AS DOUBLE) AS items, CAST(actual_cost AS DOUBLE) AS cost
     FROM read_parquet('lad_month.parquet')`)).toArray().map((r) => r.toJSON());
   ctx.lm = new Map();
+  ctx.totals = new Map();          // month -> Map(lad -> {items, cost}) for "All medicines"
   for (const r of rows) {
-    if (!ctx.lm.has(r.m)) ctx.lm.set(r.m, new Map());
+    if (!ctx.lm.has(r.m)) { ctx.lm.set(r.m, new Map()); ctx.totals.set(r.m, new Map()); }
     ctx.lm.get(r.m).set(r.lad_code, r.list_size);
+    ctx.totals.get(r.m).set(r.lad_code, { items: r.items, cost: r.cost });
   }
   ctx.months = [...ctx.lm.keys()].sort();
   if (!ctx.months.length) throw new Error("No months with registered-patient data.");
@@ -88,8 +94,12 @@ function prepGroups(groups) {
     g.path = [name("chapter", g.chapter_code), name("section", g.section_code), name("paragraph", g.paragraph_code)]
       .filter(Boolean).join(" › ");
   }
+  Object.assign(ALL_GROUP, { name_l: "all medicines", order: -1, path: "" });
+  ctx.byKey.set(key(ALL_GROUP), ALL_GROUP);
+  groups.unshift(ALL_GROUP);
   ctx.groups = groups;
   ctx.children = new Map();      // "level:code" -> child groups
+  ctx.children.set(key(ALL_GROUP), groups.filter((g) => g.bnf_level === "chapter"));
   for (const g of groups) {
     const field = PARENT_FIELD[g.bnf_level];
     if (!field || !g[field]) continue;
@@ -115,6 +125,7 @@ async function remoteFiles(level) {
 
 /** One filtered query: this group's items and cost for every LAD and month. */
 async function loadGroupData(group) {
+  if (group.bnf_level === "all") return ctx.totals;        // already in memory, nothing to fetch
   const files = await remoteFiles(group.bnf_level);
   const res = await ctx.conn.query(`
     SELECT strftime(year_month, '%Y-%m') AS m, lad_code,
@@ -240,8 +251,10 @@ function paintMap() {
   drawLegend();
   const e = englandValue(state.month);
   $("map-title").textContent = `${state.group.bnf_name}: ${unitText()}`;
-  $("map-cap").textContent = `${LEVEL_LABEL[state.group.bnf_level]} ${state.group.bnf_code} · ${monthLong(state.month)}` +
-    (e != null ? ` · England ${fmtVal(e)}` : "");
+  const isAll = state.group.bnf_level === "all";
+  $("map-cap").textContent = `${isAll ? "Everything prescribed in the community" : `${LEVEL_LABEL[state.group.bnf_level]} ${state.group.bnf_code}`}` +
+    ` · ${monthLong(state.month)}` + (e != null ? ` · England ${fmtVal(e)}` : "");
+  drawCrumbs();
   svg.setAttribute("aria-label", `Map of England by local authority district showing ${state.group.bnf_name}, ` +
     `${unitText()}, ${monthLong(state.month)}. Use the table view or the area list for exact values.`);
 }
@@ -289,6 +302,38 @@ function onHover(lad, e) {
   if (x + w > wrap.width) x = e.clientX - wrap.left - w - 14;
   if (y + h > wrap.height) y = Math.max(0, wrap.height - h);
   tip.style.left = `${Math.max(0, x)}px`; tip.style.top = `${y}px`;
+}
+
+// ---- breadcrumbs and drill-down -----------------------------------------
+
+/** All medicines > chapter > section > group > (this group): each ancestor is a way back up. */
+function ancestry(g) {
+  const out = [ALL_GROUP];
+  const at = (level, code) => (code ? ctx.byKey.get(`${level}:${code}`) : null);
+  const chain = [["chapter", g.chapter_code], ["section", g.section_code], ["paragraph", g.paragraph_code]];
+  for (const [level, code] of chain) {
+    const a = at(level, code);
+    if (a && a.order < g.order && key(a) !== key(g)) out.push(a);
+  }
+  return out;
+}
+
+function drawCrumbs() {
+  const nav = $("crumbs");
+  nav.replaceChildren();
+  const g = state.group;
+  const items = g.bnf_level === "all" ? [] : ancestry(g);
+  for (const a of items) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "crumb"; b.textContent = a.bnf_name;
+    b.title = `Show ${a.bnf_name} on the map`;
+    b.addEventListener("click", () => selectGroup(a));
+    nav.appendChild(b);
+    const sep = document.createElement("span"); sep.className = "sep"; sep.setAttribute("aria-hidden", "true"); sep.textContent = "›";
+    nav.appendChild(sep);
+  }
+  const here = document.createElement("span"); here.className = "here"; here.textContent = g.bnf_name; here.setAttribute("aria-current", "true");
+  nav.appendChild(here);
+  nav.setAttribute("aria-label", "Where you are in the medicine hierarchy");
 }
 
 // ---- panel --------------------------------------------------------------
@@ -431,6 +476,7 @@ async function renderBreakdown() {
   const list = state.lad ? ctx.lm.get(state.month)?.get(state.lad)
                          : [...ctx.lm.get(state.month).values()].reduce((a, b) => a + b, 0);
   const names = new Map(kids.map((c) => [c.bnf_code, c.bnf_name]));
+  const byCode = new Map(kids.map((c) => [c.bnf_code, c]));
   const data = res.map((r) => ({ code: r.bnf_code, name: names.get(r.bnf_code) || r.bnf_code, items: r.items,
                                  v: ((state.metric === "cost" ? r.cost : r.items) / list) * 1000 }))
                   .filter((r) => r.items > 0).sort((a, b) => b.v - a.v);
@@ -438,8 +484,14 @@ async function renderBreakdown() {
   if (!data.length) { rows.textContent = "No items in any sub-group."; return; }
   const top = data.slice(0, 10), max = top[0].v;
   for (const r of top) {
-    const row = document.createElement("div"); row.className = "rowb";
-    const l = document.createElement("span"); l.className = "lbl"; l.textContent = r.name; l.title = `${r.name} (${r.code})`;
+    const row = document.createElement("div"); row.className = "rowb click";
+    row.tabIndex = 0; row.setAttribute("role", "button");
+    row.setAttribute("aria-label", `${r.name}: ${fmtVal(r.v)}. Show on the map`);
+    const kid = byCode.get(r.code);
+    const go = () => { if (kid) selectGroup(kid); };
+    row.addEventListener("click", go);
+    row.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); go(); } });
+    const l = document.createElement("span"); l.className = "lbl"; l.textContent = r.name; l.title = `${r.name} (${r.code}): show on the map`;
     const v = document.createElement("span"); v.className = "val"; v.textContent = fmtVal(r.v);
     const tr = document.createElement("div"); tr.className = "track";
     const b = document.createElement("div"); b.className = "bar"; b.style.width = `${Math.max(1, (r.v / max) * 100)}%`;
@@ -447,7 +499,9 @@ async function renderBreakdown() {
   }
   if (data.length > top.length) {
     const p = document.createElement("p"); p.className = "note";
-    p.textContent = `Top ${top.length} of ${data.length} with items. Values are ${unitText()}.`; rows.appendChild(p);
+    p.textContent = `Top ${top.length} of ${data.length} with items. Values are ${unitText()}. Click a row to show it on the map.`; rows.appendChild(p);
+  } else {
+    const p = document.createElement("p"); p.className = "note"; p.textContent = "Click a row to show it on the map."; rows.appendChild(p);
   }
 }
 
@@ -495,9 +549,10 @@ function markTable() {
 
 function searchGroups(query) {
   const q = query.trim().toLowerCase();
-  let list = ctx.groups.filter((g) => (state.retired || g.is_current) && (state.level === "all" || g.bnf_level === state.level));
-  if (!q) return (state.level === "all" ? list.filter((g) => g.bnf_level === "chapter") : list)
-    .sort((a, b) => a.bnf_code.localeCompare(b.bnf_code)).slice(0, 60);
+  let list = ctx.groups.filter((g) => (state.retired || g.is_current) &&
+    (state.level === "all" || g.bnf_level === state.level) && (g.bnf_level !== "all" || state.level === "all"));
+  if (!q) return (state.level === "all" ? list.filter((g) => g.bnf_level === "chapter" || g.bnf_level === "all") : list.filter((g) => g.bnf_level !== "all"))
+    .sort((a, b) => a.order - b.order || a.bnf_code.localeCompare(b.bnf_code)).slice(0, 60);
   const scored = [];
   for (const g of list) {
     const n = g.name_l;
@@ -525,7 +580,8 @@ function showResults() {
     const li = document.createElement("li"); li.role = "option"; li.id = `opt-${i}`;
     const n = document.createElement("span"); n.className = "n"; n.textContent = g.bnf_name;
     const m = document.createElement("span"); m.className = "m";
-    m.textContent = `${LEVEL_LABEL[g.bnf_level]} ${g.bnf_code}${g.path ? " · " + g.path : ""}${g.is_current ? "" : " · retired"}`;
+    m.textContent = g.bnf_level === "all" ? "Every medicine, total for each area"
+      : `${LEVEL_LABEL[g.bnf_level]} ${g.bnf_code}${g.path ? " · " + g.path : ""}${g.is_current ? "" : " · retired"}`;
     li.append(n, m);
     li.addEventListener("pointerdown", (e) => { e.preventDefault(); pick(g); });
     ul.appendChild(li);
@@ -556,6 +612,7 @@ async function selectGroup(group) {
     const data = await loadGroupData(group);
     if (token !== groupToken) return;
     groupData = data; state.group = group;
+    if (document.activeElement !== $("group-input")) $("group-input").value = group.bnf_name;
     breaks = computeBreaks(state.metric);
     setStatus("");
     $("mapwrap").hidden = false; $("panel").hidden = false;
@@ -624,6 +681,7 @@ function buildControls() {
     document.querySelectorAll("[data-level]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     input.focus(); showResults();
   }));
+  $("pick-all").addEventListener("click", () => { hideResults(); selectGroup(ALL_GROUP); });
   $("retired").addEventListener("change", (e) => { state.retired = e.target.checked; showResults(); if (state.group) renderBreakdown(); });
 }
 
