@@ -52,9 +52,10 @@ Files are cached for five minutes (`Cache-Control: max-age=300`), so a new expor
 
 | File | Contents |
 |---|---|
-| `lad_bnf/<level>_<year>.parquet` | LAD x month x BNF group; levels `chapter`, `section`, `paragraph`, `chemical_substance`; sorted by `(bnf_code, year_month, lad_code)` in 100,000-row groups |
+| `lad_bnf/<level>_<year>.parquet` | LAD x month x BNF group; levels `chapter`, `section`, `paragraph`, `chemical_substance`, `product`; sorted by `(bnf_code, year_month, lad_code)`; about 100,000-row groups (the product file is written by Spark, about 170,000) |
 | `lad_month.parquet` | the denominator per LAD-month: `practices`, `list_size`, `items`, `actual_cost` |
-| `bnf_groups.json` | names and parent codes for every group |
+| `bnf_groups.json` | names and parent codes for every group above product |
+| `bnf_products.json` | the products in the data, compact: `{c: code, n: name, p: chemical code, cur}`; the page loads it in the background |
 | `areas.json`, `boundaries_{lad,utla,region}.geojson` | LAD -> upper-tier council -> region, and England shapes |
 | `manifest.json` | every file, plus `lad_bnf[level][year]` -> key; written last |
 
@@ -84,7 +85,8 @@ Compute rates in the page as `sum(items) / sum(list_size) * 1000`, never as an a
   counts are noise).
 - **All medicines and drill-down:** the default view is *All medicines* (total per area, from `lad_month.parquet`; no
   extra download). The panel's "what makes it up" rows are clickable: All medicines -> chapter -> section -> group ->
-  medicine, with breadcrumbs to step back up. `g=all:ALL` is the root.
+  medicine -> product (a brand, or the generic), with breadcrumbs to step back up. The product list loads in the
+  background, so searching for a brand works a moment after the page opens. `g=all:ALL` is the root.
 - **Shareable URL:** `map.html?g=<level>:<code>&m=YYYY-MM&metric=items|cost&a=<LAD code>`, e.g.
   `?g=paragraph:040201&m=2026-09&a=E07000062` (antipsychotic drugs, Hastings).
 - **Table view** is the accessible twin of the map: every area, ranked, with items and registered patients.

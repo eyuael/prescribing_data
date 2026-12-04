@@ -9,13 +9,14 @@
 import { duckdb, DATA_BASE, fmt, monthLabel, monthLong, ord, el, niceTicks, openDb, getJSON, sqlStr }
   from "./shared.js";
 
-const LEVELS = ["chapter", "section", "paragraph", "chemical_substance"];
-const LEVEL_LABEL = { all: "All", chapter: "Chapter", section: "Section", paragraph: "Group", chemical_substance: "Medicine" };
-const CHILD = { all: "chapter", chapter: "section", section: "paragraph", paragraph: "chemical_substance" };
+const LEVELS = ["chapter", "section", "paragraph", "chemical_substance", "product"];
+// A "medicine" is a chemical substance (sertraline); a "product" is one brand or the generic of it (Lustral).
+const LEVEL_LABEL = { all: "All", chapter: "Chapter", section: "Section", paragraph: "Group", chemical_substance: "Medicine", product: "Product" };
+const CHILD = { all: "chapter", chapter: "section", section: "paragraph", paragraph: "chemical_substance", chemical_substance: "product" };
 // "All medicines" is not a BNF group: it is the total for every district-month, taken from lad_month.parquet.
 const ALL_GROUP = { bnf_level: "all", bnf_code: "ALL", bnf_name: "All medicines", is_current: true,
                     chapter_code: null, section_code: null, paragraph_code: null };
-const PARENT_FIELD = { section: "chapter_code", paragraph: "section_code", chemical_substance: "paragraph_code" };
+const PARENT_FIELD = { section: "chapter_code", paragraph: "section_code", chemical_substance: "paragraph_code", product: "chemical_substance_code" };
 const MIN_ITEMS = 20;              // below this a rate is too noisy to colour
 const DEFAULT_GROUP = "all:ALL";
 const NS = 5;                      // map classes
@@ -61,6 +62,8 @@ async function loadAll() {
   ctx.geo = geo;
   ctx.areas = new Map(areas.map((a) => [a.lad_code, a]));
   prepGroups(groups);
+  // Start now so it overlaps with starting DuckDB; a failure only costs the product level.
+  ctx.productsReady = loadProducts().catch((e) => console.warn("products unavailable:", e));
 
   ctx.db = await openDb();
   ctx.conn = await ctx.db.connect();
@@ -105,6 +108,30 @@ function prepGroups(groups) {
     if (!field || !g[field]) continue;
     const parentLevel = LEVELS[order[g.bnf_level] - 1];
     const k = `${parentLevel}:${g[field]}`;
+    if (!ctx.children.has(k)) ctx.children.set(k, []);
+    ctx.children.get(k).push(g);
+  }
+}
+
+/** Products (brands and generics) are a separate, larger file, so they load after the page is up.
+ *  Searching and drilling into a medicine wait for `ctx.productsReady`. */
+async function loadProducts() {
+  const file = ctx.manifest.files.bnf_products;
+  if (!file) return;
+  const recs = await getJSON(file);                 // [{c: code, n: name, p: chemical code, cur: bool}]
+  const order = LEVELS.indexOf("product");
+  for (const r of recs) {
+    const chem = ctx.byKey.get(`chemical_substance:${r.p}`);
+    // The BNF names the generic product exactly like its chemical (code ends AA): say so, it reads as a duplicate otherwise.
+    const generic = r.c.slice(9) === "AA" && chem && chem.bnf_name.toLowerCase() === r.n.toLowerCase();
+    const g = { bnf_level: "product", bnf_code: r.c, bnf_name: generic ? `${r.n} (generic)` : r.n, is_current: r.cur,
+                chapter_code: chem?.chapter_code ?? null, section_code: chem?.section_code ?? null,
+                paragraph_code: chem?.paragraph_code ?? null, chemical_substance_code: r.p, order };
+    g.name_l = g.bnf_name.toLowerCase();
+    g.path = [chem?.path, chem?.bnf_name].filter(Boolean).join(" › ");
+    ctx.byKey.set(key(g), g);
+    ctx.groups.push(g);
+    const k = `chemical_substance:${r.p}`;
     if (!ctx.children.has(k)) ctx.children.set(k, []);
     ctx.children.get(k).push(g);
   }
@@ -251,9 +278,12 @@ function paintMap() {
   drawLegend();
   const e = englandValue(state.month);
   $("map-title").textContent = `${state.group.bnf_name}: ${unitText()}`;
+  let hidden = 0;
+  for (const lad of paths.keys()) if (areaValue(state.month, lad).value == null) hidden++;
   const isAll = state.group.bnf_level === "all";
   $("map-cap").textContent = `${isAll ? "Everything prescribed in the community" : `${LEVEL_LABEL[state.group.bnf_level]} ${state.group.bnf_code}`}` +
-    ` · ${monthLong(state.month)}` + (e != null ? ` · England ${fmtVal(e)}` : "");
+    ` · ${monthLong(state.month)}` + (e != null ? ` · England ${fmtVal(e)}` : "") +
+    (hidden > paths.size * 0.25 ? ` · ${hidden} of ${paths.size} areas are grey: fewer than ${MIN_ITEMS} items` : "");
   drawCrumbs();
   svg.setAttribute("aria-label", `Map of England by local authority district showing ${state.group.bnf_name}, ` +
     `${unitText()}, ${monthLong(state.month)}. Use the table view or the area list for exact values.`);
@@ -310,7 +340,8 @@ function onHover(lad, e) {
 function ancestry(g) {
   const out = [ALL_GROUP];
   const at = (level, code) => (code ? ctx.byKey.get(`${level}:${code}`) : null);
-  const chain = [["chapter", g.chapter_code], ["section", g.section_code], ["paragraph", g.paragraph_code]];
+  const chain = [["chapter", g.chapter_code], ["section", g.section_code], ["paragraph", g.paragraph_code],
+                 ["chemical_substance", g.chemical_substance_code]];
   for (const [level, code] of chain) {
     const a = at(level, code);
     if (a && a.order < g.order && key(a) !== key(g)) out.push(a);
@@ -448,12 +479,13 @@ async function renderBreakdown() {
   if (!childLevel) {
     h.textContent = ""; rows.replaceChildren();
     const p = document.createElement("p"); p.className = "note";
-    p.textContent = "This is the most detailed level: a single chemical substance, with all its products."; rows.appendChild(p);
+    p.textContent = "This is the most detailed level: one brand, or the generic, of a medicine."; rows.appendChild(p);
     return;
   }
+  if (childLevel === "product") { rows.textContent = "Loading…"; await ctx.productsReady; if (token !== breakToken) return; }
   const kids = (ctx.children.get(key(g)) || []).filter((k) => state.retired || k.is_current);
   h.textContent = `What makes it up: ${LEVEL_LABEL[childLevel].toLowerCase()}s, ${where}`;
-  if (!kids.length) { rows.textContent = "No sub-groups."; return; }
+  if (!kids.length) { rows.textContent = childLevel === "product" ? "No product detail for this medicine." : "No sub-groups."; return; }
   rows.textContent = "Loading…";
   const year = state.month.slice(0, 4), k = ctx.manifest.lad_bnf[childLevel]?.[year];
   if (!k) { rows.textContent = "No detail published for this year."; return; }
@@ -676,10 +708,11 @@ function buildControls() {
       if (opts[active]) { e.preventDefault(); const r = searchGroups(input.dataset.dirty ? input.value : ""); pick(r[active]); }
     } else if (e.key === "Escape") { hideResults(); input.blur(); }
   });
-  document.querySelectorAll("[data-level]").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("[data-level]").forEach((b) => b.addEventListener("click", async () => {
     state.level = b.dataset.level;
     document.querySelectorAll("[data-level]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     input.focus(); showResults();
+    if (state.level === "product") { await ctx.productsReady; showResults(); }     // list fills in once loaded
   }));
   $("pick-all").addEventListener("click", () => { hideResults(); selectGroup(ALL_GROUP); });
   $("retired").addEventListener("change", (e) => { state.retired = e.target.checked; showResults(); if (state.group) renderBreakdown(); });
@@ -698,7 +731,9 @@ function readUrl() {
 async function main() {
   try {
     await loadAll();
-    buildMap(); buildControls(); readUrl();
+    buildMap(); buildControls();
+    if ((new URLSearchParams(location.search).get("g") || "").startsWith("product:")) await ctx.productsReady;
+    readUrl();
     $("month").value = state.month; $("group-input").value = state.group.bnf_name;
     document.querySelectorAll("[data-metric]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.metric === state.metric)));
     $("area-select").value = state.lad || "";

@@ -33,9 +33,11 @@ from .gold_area import LEVELS
 
 ROW_GROUP_ROWS = 100_000
 # The product level is about 0.86M rows a month (10M+ a year): too many to pull into the driver with pandas,
-# so Spark writes that file itself. Row groups are sized in bytes there (Spark has no row-count setting).
+# so Spark writes that file itself. Row groups are sized in bytes there (Spark has no row-count setting), and the
+# effect is not linear (measured on 10M synthetic rows: 1 MB -> ~170k rows per group, 512 KB -> ~11k, 256 KB -> ~5k,
+# because of dictionary-page limits). 1 MB gives about 60 row groups and a 38 KB footer; recheck on real data.
 BIG_LEVELS = {"product"}
-ROW_GROUP_BYTES = 262144
+ROW_GROUP_BYTES = 1024 * 1024
 LEVEL_NAMES = [level for level, _ in LEVELS]
 # Products are published separately (bnf_products.json) and loaded by the page in the background: there are
 # about 15,000 dispensed products against 3,900 other groups, and most visitors never open them.
