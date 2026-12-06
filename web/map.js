@@ -22,7 +22,7 @@ const DEFAULT_GROUP = "all:ALL";
 const NS = 5;                      // map classes
 
 const $ = (id) => document.getElementById(id);
-const state = { group: null, month: null, metric: "items", lad: null, level: "all", retired: false, zoom: "all" };
+const state = { group: null, month: null, metric: "items", lad: null, level: "all", retired: false, zoom: "all", empty: false };
 const ctx = {};                    // loaded data
 let groupData = new Map();         // month -> Map(lad -> {items, cost})
 let breaks = [];                   // class boundaries for the current group + measure
@@ -32,7 +32,7 @@ let groupToken = 0, breakToken = 0;
 
 // ---- helpers ------------------------------------------------------------
 
-const fmtRate = (v) => (v >= 100 ? fmt(v) : v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toFixed(3));
+const fmtRate = (v) => (v === 0 ? "0" : v >= 100 ? fmt(v) : v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toFixed(3));
 const fmtVal = (v, metric = state.metric) => (metric === "cost" ? "£" + fmtRate(v) : fmtRate(v));
 const metricName = (m = state.metric) => (m === "cost" ? "Cost" : "Items");
 const unitText = (m = state.metric) => (m === "cost" ? "£ of cost per 1,000 patients" : "items per 1,000 patients");
@@ -281,9 +281,12 @@ function paintMap() {
   let hidden = 0;
   for (const lad of paths.keys()) if (areaValue(state.month, lad).value == null) hidden++;
   const isAll = state.group.bnf_level === "all";
-  $("map-cap").textContent = `${isAll ? "Everything prescribed in the community" : `${LEVEL_LABEL[state.group.bnf_level]} ${state.group.bnf_code}`}` +
-    ` · ${monthLong(state.month)}` + (e != null ? ` · England ${fmtVal(e)}` : "") +
-    (hidden > paths.size * 0.25 ? ` · ${hidden} of ${paths.size} areas are grey: fewer than ${MIN_ITEMS} items` : "");
+  const head = isAll ? "Everything prescribed in the community" : `${LEVEL_LABEL[state.group.bnf_level]} ${state.group.bnf_code}`;
+  $("map-cap").textContent = state.empty
+    ? `${head} · No prescriptions recorded in any month shown (${monthLabel(ctx.months[0])} to ${monthLabel(ctx.months.at(-1))}). ` +
+      `It is in the BNF, but nothing was dispensed in the community in these months.`
+    : `${head} · ${monthLong(state.month)}` + (e != null ? ` · England ${fmtVal(e)}` : "") +
+      (hidden > paths.size * 0.25 ? ` · ${hidden} of ${paths.size} areas are grey: fewer than ${MIN_ITEMS} items` : "");
   drawCrumbs();
   svg.setAttribute("aria-label", `Map of England by local authority district showing ${state.group.bnf_name}, ` +
     `${unitText()}, ${monthLong(state.month)}. Use the table view or the area list for exact values.`);
@@ -299,6 +302,7 @@ function drawLegend() {
     sw.className = "sw"; sw.style.background = cls ? `var(--c${cls})` : "var(--nodata)";
     s.append(sw, document.createTextNode(text)); lg.appendChild(s);
   };
+  if (state.empty) { add(null, "No data: no items in any month shown"); lg.hidden = false; return; }
   if (!breaks.length) add(null, "Not enough areas with data to classify");
   else for (let i = 0; i < n; i++) {
     const lo = i === 0 ? null : breaks[i - 1], hi = i === n - 1 ? null : breaks[i];
@@ -384,10 +388,11 @@ function renderPanel() {
   const e = englandValue(m);
   const r = lad ? areaValue(m, lad) : null;
   const val = lad ? r.value : e;
-  $("p-hero").textContent = val == null ? "–" : fmtVal(val);
+  $("p-hero").textContent = state.empty ? "0" : val == null ? "–" : fmtVal(val);
   $("p-unit").textContent = `${unitText()}, ${monthLong(m)}`;
   const cmp = $("p-compare");
-  if (lad && r.value == null) cmp.textContent = `${r.reason} in this area, so no rate is shown.`;
+  if (state.empty) cmp.textContent = "No prescriptions recorded in any month shown.";
+  else if (lad && r.value == null) cmp.textContent = `${r.reason} in this area, so no rate is shown.`;
   else if (lad && e) {
     const pct = (r.value / e - 1) * 100;
     cmp.textContent = `England: ${fmtVal(e)} · ${Math.abs(pct) < 0.5 ? "about the same as England" :
@@ -400,6 +405,13 @@ function renderPanel() {
 function drawTrend() {
   const box = $("trend");
   box.replaceChildren();
+  if (state.empty) {
+    $("trend-legend").replaceChildren();
+    const p = document.createElement("p"); p.className = "note";
+    p.textContent = "No items recorded for this medicine in any month shown, so there is no trend to draw.";
+    box.appendChild(p);
+    return;
+  }
   const months = ctx.months, lad = state.lad;
   const series = [{ name: "England", cls: "eng", color: "var(--muted)", vals: months.map((m) => englandValue(m)) }];
   if (lad) series.unshift({ name: ctx.areas.get(lad).lad_name, cls: "area", color: "var(--s1)",
@@ -644,6 +656,8 @@ async function selectGroup(group) {
     const data = await loadGroupData(group);
     if (token !== groupToken) return;
     groupData = data; state.group = group;
+    // A medicine in the BNF can have no prescriptions in the months we hold (e.g. nandrolone). Say so, don't chart zeros.
+    state.empty = ![...data.values()].some((m) => [...m.values()].some((d) => d.items > 0));
     if (document.activeElement !== $("group-input")) $("group-input").value = group.bnf_name;
     breaks = computeBreaks(state.metric);
     setStatus("");

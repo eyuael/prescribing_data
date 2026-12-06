@@ -24,15 +24,7 @@ export function el(name, attrs = {}, parent) {
   return node;
 }
 
-/** Round tick values (steps of 1, 2, 2.5 or 5 x 10^n) covering 0..max with at most 5 ticks. */
-export function niceTicks(max) {
-  for (let p = 10 ** Math.floor(Math.log10(max / 5)); ; p *= 10) {
-    for (const m of [1, 2, 2.5, 5]) {
-      const step = m * p;
-      if (Math.ceil(max / step) <= 5) return Array.from({ length: Math.ceil(max / step) + 1 }, (_, i) => i * step);
-    }
-  }
-}
+export { niceTicks } from "./ticks.js";
 
 export async function getJSON(name) {
   const r = await fetch(`${DATA_BASE}/${name}`, { cache: "no-cache" });

@@ -60,8 +60,11 @@ Files are cached for five minutes (`Cache-Control: max-age=300`), so a new expor
 | `manifest.json` | every file, plus `lad_bnf[level][year]` -> key; written last |
 
 Query one group with a `WHERE bnf_code = ...` filter: Parquet statistics then let DuckDB-WASM fetch only
-the matching row groups (measured: one chemical over a year = 132 KB of a 20 MB file, 6 range requests).
-Avoid unfiltered scans of the chemical level (the same file unfiltered: 13 MB, 150 requests, 11 s).
+the matching row groups (measured on the real published files, from the Pages origin: one medicine over a year =
+6 range requests and 376 KB of a 26.5 MB file in about 0.8 s; one product over a year = 6-7 requests and 164-427 KB of a
+49 MB file in about 0.6 s).
+Avoid unfiltered scans of the big levels (chemical file unfiltered: 9.3 MB, 110 requests, 7 s; product file unfiltered:
+17.9 MB, 534 requests, 31 s).
 Compute rates in the page as `sum(items) / sum(list_size) * 1000`, never as an average of rates.
 
 ## Pages
@@ -71,7 +74,8 @@ Compute rates in the page as `sum(items) / sum(list_size) * 1000`, never as an a
 | `index.html` + `app.js` | items per 1,000 patients by deprivation decile over time (`practice_month.parquet`) |
 | `map.html` + `map.js` | choropleth by local authority district: pick any BNF chapter, section, group or medicine, a month and a measure (items or cost); click an area for its trend against England and what the group is made of |
 
-`shared.js` holds the DuckDB-WASM loader and helpers both pages use.
+`shared.js` holds the DuckDB-WASM loader and helpers both pages use; `ticks.js` is the dependency-free axis-tick helper
+(unit-tested: `node --test web/`). Publish all of `index.html app.js shared.js ticks.js map.html map.js`.
 
 ### Map page: how it works
 - **Loaded once:** `areas.json`, `boundaries_lad.geojson`, `bnf_groups.json`, `lad_month.parquet` (about 1.3 MB).
@@ -92,3 +96,9 @@ Compute rates in the page as `sum(items) / sum(list_size) * 1000`, never as an a
 - **Table view** is the accessible twin of the map: every area, ranked, with items and registered patients.
 - **Preview before publishing:** `wrangler pages deploy <dir> --project-name <project> --branch staging` gives
   `https://staging.<project>.pages.dev`. The bucket's CORS rule must also allow `https://*.<project>.pages.dev`.
+
+### Medicines with no prescriptions
+The BNF lists medicines nobody was prescribed in the months we hold (e.g. nandrolone decanoate). Choosing one shows an
+explicit "no prescriptions recorded" caption, a "no data" legend and a note instead of a trend chart, and the page
+stays usable. (A zero-valued series used to freeze the page: `niceTicks(0)` looped forever. It is now covered by
+`ticks.test.mjs`.)

@@ -2,6 +2,7 @@
 // Data: practice_month.parquet queried in the browser with DuckDB-WASM.
 //   ?data=https://<your-r2-domain>   points at the published files (default ./data).
 import * as duckdb from "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/+esm";
+import { niceTicks } from "./ticks.js";
 
 // Published files live in R2; ?data=<url> overrides (e.g. ?data=./data for local files).
 const DEFAULT_DATA = "https://pub-6bfcdf18749d4d5a89ab83aacc61b042.r2.dev";
@@ -78,16 +79,6 @@ function el(name, attrs = {}, parent) {
   for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
   if (parent) parent.appendChild(node);
   return node;
-}
-
-/** Round tick values (steps of 1, 2, 2.5 or 5 x 10^n) covering 0..max with at most 5 ticks. */
-function niceTicks(max) {
-  for (let p = 10 ** Math.floor(Math.log10(max / 5)); ; p *= 10) {
-    for (const m of [1, 2, 2.5, 5]) {
-      const step = m * p;
-      if (Math.ceil(max / step) <= 5) return Array.from({ length: Math.ceil(max / step) + 1 }, (_, i) => i * step);
-    }
-  }
 }
 
 function drawChart(container, data, onHover) {
