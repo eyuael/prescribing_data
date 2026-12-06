@@ -35,7 +35,8 @@ ROW_GROUP_ROWS = 100_000
 # The product level is about 0.86M rows a month (10M+ a year): too many to pull into the driver with pandas,
 # so Spark writes that file itself. Row groups are sized in bytes there (Spark has no row-count setting), and the
 # effect is not linear (measured on 10M synthetic rows: 1 MB -> ~170k rows per group, 512 KB -> ~11k, 256 KB -> ~5k,
-# because of dictionary-page limits). 1 MB gives about 60 row groups and a 38 KB footer; recheck on real data.
+# because of dictionary-page limits). Real data has more entropy than synthetic: 1 MB gave ~41k rows per group, 176 groups
+# and a 69 KB footer on the real 7.7M-row file, and one product lookup is 6-7 range requests (164-427 KB). Fine as is.
 BIG_LEVELS = {"product"}
 ROW_GROUP_BYTES = 1024 * 1024
 LEVEL_NAMES = [level for level, _ in LEVELS]
